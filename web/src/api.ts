@@ -1,5 +1,11 @@
 import type { AdviceRequest, Clause, LedgerSummary } from "./types";
 
+// The Vite dev-server proxy buffers long-lived streaming responses (SSE
+// rounds can each take 15-45s against a real model), so requests go straight
+// to the API instead of through /adjudicate etc. CORS on the API already
+// allows localhost:5173.
+const API_BASE = "http://127.0.0.1:8080";
+
 export interface SSEEvent {
   event: string;
   data: unknown;
@@ -8,7 +14,7 @@ export interface SSEEvent {
 /** Minimal SSE parser over a POST body — EventSource only supports GET, and
  * this app streams a docket in response to a submitted request. */
 export async function* streamAdjudication(request: AdviceRequest): AsyncGenerator<SSEEvent> {
-  const resp = await fetch("/adjudicate", {
+  const resp = await fetch(`${API_BASE}/adjudicate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -45,16 +51,16 @@ export async function* streamAdjudication(request: AdviceRequest): AsyncGenerato
 }
 
 export async function getClause(clauseId: string): Promise<Clause> {
-  const resp = await fetch(`/policy/clause/${encodeURIComponent(clauseId)}`);
+  const resp = await fetch(`${API_BASE}/policy/clause/${encodeURIComponent(clauseId)}`);
   if (!resp.ok) throw new Error(`Clause '${clauseId}' not found`);
   return resp.json();
 }
 
 export async function getLedgerSummary(): Promise<LedgerSummary> {
-  const resp = await fetch("/ledger/summary");
+  const resp = await fetch(`${API_BASE}/ledger/summary`);
   return resp.json();
 }
 
 export async function reloadPolicy(): Promise<void> {
-  await fetch("/policy/reload", { method: "POST" });
+  await fetch(`${API_BASE}/policy/reload`, { method: "POST" });
 }

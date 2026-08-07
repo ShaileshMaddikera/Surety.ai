@@ -16,7 +16,7 @@ from .models import AdviceRequest, AuditRecord, FinalVerdict, Round
 from .policy_store import get_policy_store
 from .precedent import get_precedent_store
 
-EventType = Literal["gate_blocked", "round", "final"]
+EventType = Literal["gate_blocked", "round_started", "round_progress", "round", "final"]
 
 
 class OrchestratorEvent:
@@ -40,6 +40,7 @@ async def adjudicate_stream(request: AdviceRequest) -> AsyncIterator[Orchestrato
     generator = Generator()
     checker = Checker()
 
+    yield OrchestratorEvent("round_started", {"n": 0, "phase": "retrieving"})
     search_query = f"{request.query} {request.product_type}"
     clauses = await policy_store.search(search_query, request.jurisdiction)
     precedent = await precedent_store.search(request)
@@ -51,7 +52,12 @@ async def adjudicate_stream(request: AdviceRequest) -> AsyncIterator[Orchestrato
 
     for n in range(1, max_rounds + 1):
         round_start = time.monotonic()
+        yield OrchestratorEvent("round_started", {"n": n, "phase": "drafting"})
         proposal, g_in, g_out = await generator.propose(request, prior_findings)
+        yield OrchestratorEvent(
+            "round_progress",
+            {"n": n, "phase": "checking", "recommendation_preview": proposal.recommendation[:160]},
+        )
         adjudication, c_in, c_out = await checker.adjudicate(proposal, clauses, precedent, policy_store)
         round_obj = Round(
             n=n,

@@ -54,7 +54,7 @@ uvicorn api.main:app --port 8080
 ```bash
 cd web
 npm install
-npm run dev   # http://localhost:5173, proxies /adjudicate etc to :8080
+npm run dev   # http://localhost:5173, talks to the API directly at :8080 (see CLAUDE.md — no dev-server proxy, it can't handle long SSE streams)
 ```
 
 ## Evaluate

@@ -5,6 +5,7 @@ import { ProposalPane } from "./components/ProposalPane";
 import { ClausePanel } from "./components/ClausePanel";
 import { LedgerBar } from "./components/LedgerBar";
 import { RequestForm } from "./components/RequestForm";
+import { ProgressBanner, type ProgressState } from "./components/ProgressBanner";
 import type { AdviceRequest, AuditRecord, Clause, GateResult, Round } from "./types";
 
 export default function App() {
@@ -15,6 +16,8 @@ export default function App() {
   const [clauseDetail, setClauseDetail] = useState<Clause | null>(null);
   const [quotedProvision, setQuotedProvision] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
+  const [progress, setProgress] = useState<ProgressState | null>(null);
+  const [startedAt, setStartedAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
 
@@ -26,23 +29,35 @@ export default function App() {
     setAudit(null);
     setGateResult(null);
     setClauseDetail(null);
+    setProgress(null);
+    setStartedAt(Date.now());
 
     try {
       for await (const evt of streamAdjudication(request)) {
         if (evt.event === "gate_blocked") {
           const data = evt.data as { gate_result: GateResult };
           setGateResult(data.gate_result);
+          setProgress(null);
+        } else if (evt.event === "round_started") {
+          const data = evt.data as { n: number; phase: "retrieving" | "drafting" };
+          setProgress({ n: data.n, phase: data.phase });
+        } else if (evt.event === "round_progress") {
+          const data = evt.data as { n: number; phase: "checking"; recommendation_preview: string };
+          setProgress({ n: data.n, phase: data.phase, preview: data.recommendation_preview });
         } else if (evt.event === "round") {
           const data = evt.data as { round: Round };
           setRounds((prev) => [...prev, data.round]);
           setSelectedRoundN(data.round.n);
+          setProgress(null);
         } else if (evt.event === "final") {
           const data = evt.data as { audit: AuditRecord };
           setAudit(data.audit);
+          setProgress(null);
         }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      setProgress(null);
     } finally {
       setSubmitting(false);
     }
@@ -64,15 +79,16 @@ export default function App() {
     setAudit(null);
     setGateResult(null);
     setClauseDetail(null);
+    setProgress(null);
+    setError(null);
   }
 
   const selectedRound = rounds.find((r) => r.n === selectedRoundN) ?? rounds[rounds.length - 1];
 
-  if (!started || (rounds.length === 0 && !gateResult && !submitting)) {
+  if (!started) {
     return (
       <div className="min-h-screen bg-ground">
         <RequestForm onSubmit={handleSubmit} submitting={submitting} />
-        {error && <p className="text-center font-data text-xs text-oxblood">{error}</p>}
       </div>
     );
   }
@@ -109,27 +125,50 @@ export default function App() {
         </div>
       )}
 
-      {!gateResult && (
+      {error && !gateResult && (
+        <div className="px-6 py-6">
+          <div className="max-w-2xl border border-oxblood/40 bg-record px-5 py-4">
+            <div className="font-data text-xs uppercase tracking-widest mb-2" style={{ color: "var(--oxblood)" }}>
+              Adjudication failed
+            </div>
+            <p className="font-body text-sm text-ink/80">{error}</p>
+            <p className="font-data text-xs text-annotation mt-3">
+              Check that the API is running on :8080 and GEMINI_API_KEY is set in .env, then try again.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!gateResult && !error && (
         <div className="flex flex-1 relative">
-          <nav className="w-[220px] shrink-0 border-r border-rule px-3 py-6 overflow-y-auto">
-            <DocketRail
-              rounds={rounds}
-              finalVerdict={audit?.final_verdict ?? null}
-              selectedRound={selectedRoundN}
-              onSelectRound={setSelectedRoundN}
-            />
-          </nav>
+          {rounds.length > 0 && (
+            <nav className="w-[220px] shrink-0 border-r border-rule px-3 py-6 overflow-y-auto">
+              <DocketRail
+                rounds={rounds}
+                finalVerdict={audit?.final_verdict ?? null}
+                selectedRound={selectedRoundN}
+                onSelectRound={setSelectedRoundN}
+              />
+            </nav>
+          )}
 
           <main className="flex-1 px-8 py-8 overflow-y-auto">
-            {selectedRound && (
+            {progress && <ProgressBanner progress={progress} startedAt={startedAt} />}
+            {selectedRound && !progress && (
               <ProposalPane
                 round={selectedRound}
                 revised={selectedRound.n > 1}
                 onCiteClause={handleCiteClause}
               />
             )}
-            {submitting && rounds.length === 0 && (
-              <p className="font-data text-sm text-annotation">Opening docket…</p>
+            {selectedRound && progress && (
+              <div className="mt-6 opacity-50">
+                <ProposalPane
+                  round={selectedRound}
+                  revised={selectedRound.n > 1}
+                  onCiteClause={handleCiteClause}
+                />
+              </div>
             )}
           </main>
 
