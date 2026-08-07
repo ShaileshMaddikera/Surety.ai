@@ -49,7 +49,7 @@ whether something violates a given clause, do not raise it as a finding."""
 
 class Checker:
     def __init__(self) -> None:
-        self.model = os.environ.get("CHECKER_MODEL", "gemini-2.5-flash")
+        self.model = os.environ.get("CHECKER_MODEL", "gemini-3.5-flash")
         self.temperature = float(os.environ.get("CHECKER_TEMPERATURE", "0.0"))
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self.client = genai.Client(api_key=api_key)
