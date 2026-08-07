@@ -28,10 +28,10 @@ python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env
-# Fill in ANTHROPIC_API_KEY at minimum. EverOS's own OPENROUTER/DEEPINFRA keys
-# are optional — policy_store.py and precedent.py fall back to local keyword
-# search when EverOS is unreachable or unconfigured, so the system runs
-# end-to-end on just the Anthropic key.
+# Fill in GEMINI_API_KEY at minimum — free tier key at https://aistudio.google.com/apikey.
+# EverOS's own OPENROUTER/DEEPINFRA keys are optional — policy_store.py and
+# precedent.py fall back to local keyword search when EverOS is unreachable
+# or unconfigured, so the system runs end-to-end on just the Gemini key.
 ```
 
 ### Run EverOS (optional but recommended)

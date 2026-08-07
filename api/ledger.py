@@ -15,10 +15,12 @@ from datetime import datetime
 
 from .models import AdviceRequest, AuditRecord, GateResult
 
-# Approximate Claude Sonnet pricing (USD per million tokens). This is a cost
-# *estimate* for the ledger bar / eval report, not a billing source of truth.
-PRICE_PER_MTOK_IN = 3.00
-PRICE_PER_MTOK_OUT = 15.00
+# Approximate Gemini 2.5 Flash PAID-TIER pricing (USD per million tokens), used
+# only as a cost *estimate* for the ledger bar / eval report once free-tier
+# quota is exceeded — within the free tier, actual cost is $0. Not a billing
+# source of truth.
+PRICE_PER_MTOK_IN = 0.30
+PRICE_PER_MTOK_OUT = 2.50
 
 
 def _db_path() -> str:

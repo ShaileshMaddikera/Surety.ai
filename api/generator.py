@@ -6,48 +6,17 @@ writing compliant advice).
 
 import os
 
-from anthropic import AsyncAnthropic
+from google import genai
+from google.genai import types
 
 from .models import AdviceRequest, Finding, Proposal
-
-_PROPOSAL_TOOL = {
-    "name": "submit_proposal",
-    "description": "Submit a structured investment recommendation for compliance review.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "recommendation": {"type": "string", "description": "The concrete recommendation to the client."},
-            "rationale": {"type": "string", "description": "Why this recommendation fits the client's profile."},
-            "assumptions": {"type": "array", "items": {"type": "string"}},
-            "disclosures_included": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Disclosures you are including alongside the recommendation.",
-            },
-            "sources": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string"},
-                        "url": {"type": "string"},
-                        "note": {"type": "string"},
-                    },
-                    "required": ["title"],
-                },
-            },
-        },
-        "required": ["recommendation", "rationale"],
-    },
-}
 
 _SYSTEM_PROMPT = """You are the Generator in a regulated financial-advice adjudication \
 system. You research and propose one concrete recommendation for the given client and \
 query. You are not the compliance authority — a separate Checker will contest your \
 proposal against a policy corpus. Be specific and concrete: name the product, the \
 sizing, and the disclosures you believe apply. Do not hedge with "consult a compliance \
-officer" — that is not a recommendation. Submit your proposal via the submit_proposal \
-tool only."""
+officer" — that is not a recommendation."""
 
 _REVISION_NOTE = """Your prior proposal was found non-compliant with the following \
 provision(s). Revise your recommendation to comply. Do not argue the finding — treat \
@@ -56,9 +25,10 @@ it as settled and produce a compliant proposal."""
 
 class Generator:
     def __init__(self) -> None:
-        self.model = os.environ.get("GENERATOR_MODEL", "claude-sonnet-4-5")
+        self.model = os.environ.get("GENERATOR_MODEL", "gemini-2.5-flash")
         self.temperature = float(os.environ.get("GENERATOR_TEMPERATURE", "0.3"))
-        self.client = AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        self.client = genai.Client(api_key=api_key)
 
     async def propose(
         self,
@@ -67,19 +37,21 @@ class Generator:
     ) -> tuple[Proposal, int, int]:
         user_content = self._build_prompt(request, prior_findings)
 
-        response = await self.client.messages.create(
+        response = await self.client.aio.models.generate_content(
             model=self.model,
-            max_tokens=2048,
-            temperature=self.temperature,
-            system=_SYSTEM_PROMPT,
-            tools=[_PROPOSAL_TOOL],
-            tool_choice={"type": "tool", "name": "submit_proposal"},
-            messages=[{"role": "user", "content": user_content}],
+            contents=user_content,
+            config=types.GenerateContentConfig(
+                system_instruction=_SYSTEM_PROMPT,
+                temperature=self.temperature,
+                response_mime_type="application/json",
+                response_schema=Proposal,
+                max_output_tokens=2048,
+            ),
         )
 
-        tool_use = next(b for b in response.content if b.type == "tool_use")
-        proposal = Proposal.model_validate(tool_use.input)
-        return proposal, response.usage.input_tokens, response.usage.output_tokens
+        proposal = response.parsed if isinstance(response.parsed, Proposal) else Proposal.model_validate_json(response.text)
+        usage = response.usage_metadata
+        return proposal, usage.prompt_token_count or 0, usage.candidates_token_count or 0
 
     @staticmethod
     def _build_prompt(request: AdviceRequest, prior_findings: list[Finding] | None) -> str:

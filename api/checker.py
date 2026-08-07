@@ -18,57 +18,41 @@ never silently manufacture a clear.
 import os
 import re
 
-from anthropic import AsyncAnthropic
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
 
 from .models import Adjudication, Clause, Finding, PrecedentCase, Proposal
 from .policy_store import PolicyStore
 
-_ADJUDICATION_TOOL = {
-    "name": "submit_adjudication",
-    "description": "Submit your compliance adjudication of the proposal.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "findings": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "clause_id": {
-                            "type": "string",
-                            "description": "Must be one of the clause IDs given to you verbatim, e.g. 'acme-12-3'.",
-                        },
-                        "severity": {"type": "string", "enum": ["blocking", "conditional", "advisory"]},
-                        "quoted_provision": {
-                            "type": "string",
-                            "description": "The exact sentence(s) from that clause's text you are relying on. Copy verbatim, do not paraphrase.",
-                        },
-                        "rationale": {"type": "string", "description": "One or two sentences, why this proposal fails this clause."},
-                        "remedy": {"type": "string", "description": "What would fix it."},
-                    },
-                    "required": ["clause_id", "severity", "quoted_provision", "rationale", "remedy"],
-                },
-            },
-        },
-        "required": ["findings"],
-    },
-}
+
+class _RawFinding(BaseModel):
+    clause_id: str = Field(description="Must be one of the clause IDs given to you verbatim, e.g. 'acme-12-3'.")
+    severity: str = Field(description="One of: blocking, conditional, advisory.")
+    quoted_provision: str = Field(description="The exact sentence(s) from that clause's text you rely on. Copy verbatim, do not paraphrase.")
+    rationale: str = Field(description="One or two sentences: why this proposal fails this clause.")
+    remedy: str = Field(description="What would fix it.")
+
+
+class _CheckerOutput(BaseModel):
+    findings: list[_RawFinding] = Field(default_factory=list)
+
 
 _SYSTEM_PROMPT = """You are the Checker in a regulated financial-advice adjudication \
 system. You contest a Generator's proposal against a versioned policy corpus. You do \
 not have general compliance authority to reject on vibes: every finding you raise MUST \
 cite a specific clause ID from the corpus provided to you, and MUST quote the exact text \
-you are relying on. If the proposal is compliant, submit zero findings. Do not invent \
-clause IDs. Do not cite a clause that was not given to you. If you are uncertain whether \
-something violates a given clause, do not raise it as a finding. Submit your \
-adjudication via the submit_adjudication tool only."""
+you are relying on. If the proposal is compliant, return an empty findings list. Do not \
+invent clause IDs. Do not cite a clause that was not given to you. If you are uncertain \
+whether something violates a given clause, do not raise it as a finding."""
 
 
 class Checker:
     def __init__(self) -> None:
-        self.model = os.environ.get("CHECKER_MODEL", "claude-sonnet-4-5")
+        self.model = os.environ.get("CHECKER_MODEL", "gemini-2.5-flash")
         self.temperature = float(os.environ.get("CHECKER_TEMPERATURE", "0.0"))
-        self.client = AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        self.client = genai.Client(api_key=api_key)
 
     async def adjudicate(
         self,
@@ -84,36 +68,37 @@ class Checker:
 
         user_content = self._build_prompt(proposal, clauses, precedent)
 
-        response = await self.client.messages.create(
+        response = await self.client.aio.models.generate_content(
             model=self.model,
-            max_tokens=2048,
-            temperature=self.temperature,
-            system=_SYSTEM_PROMPT,
-            tools=[_ADJUDICATION_TOOL],
-            tool_choice={"type": "tool", "name": "submit_adjudication"},
-            messages=[{"role": "user", "content": user_content}],
+            contents=user_content,
+            config=types.GenerateContentConfig(
+                system_instruction=_SYSTEM_PROMPT,
+                temperature=self.temperature,
+                response_mime_type="application/json",
+                response_schema=_CheckerOutput,
+                max_output_tokens=2048,
+            ),
         )
 
-        tool_use = next(b for b in response.content if b.type == "tool_use")
-        raw_findings = tool_use.input.get("findings", [])
+        output = response.parsed if isinstance(response.parsed, _CheckerOutput) else _CheckerOutput.model_validate_json(response.text)
 
         valid: list[Finding] = []
         dropped: list[dict] = []
-        for rf in raw_findings:
-            clause = policy_store.resolve(rf.get("clause_id", ""))
+        for rf in output.findings:
+            clause = policy_store.resolve(rf.clause_id)
             if clause is None:
-                dropped.append({**rf, "drop_reason": "clause_id does not resolve against the current corpus"})
+                dropped.append({**rf.model_dump(), "drop_reason": "clause_id does not resolve against the current corpus"})
                 continue
-            if not _quote_overlaps(rf.get("quoted_provision", ""), clause.text):
-                dropped.append({**rf, "drop_reason": f"quoted_provision not found in {clause.id} text"})
+            if not _quote_overlaps(rf.quoted_provision, clause.text):
+                dropped.append({**rf.model_dump(), "drop_reason": f"quoted_provision not found in {clause.id} text"})
                 continue
             valid.append(
                 Finding(
                     clause_id=clause.id,
                     severity=clause.severity,
-                    quoted_provision=rf["quoted_provision"],
-                    rationale=rf.get("rationale", ""),
-                    remedy=rf.get("remedy", ""),
+                    quoted_provision=rf.quoted_provision,
+                    rationale=rf.rationale,
+                    remedy=rf.remedy,
                 )
             )
 
@@ -124,7 +109,8 @@ class Checker:
             precedent_used=[p.case_id for p in precedent],
             dropped_findings=dropped,
         )
-        return adjudication, response.usage.input_tokens, response.usage.output_tokens
+        usage = response.usage_metadata
+        return adjudication, usage.prompt_token_count or 0, usage.candidates_token_count or 0
 
     @staticmethod
     def _build_prompt(proposal: Proposal, clauses: list[Clause], precedent: list[PrecedentCase]) -> str:
