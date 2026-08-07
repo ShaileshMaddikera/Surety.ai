@@ -16,6 +16,9 @@ import httpx
 
 from .models import AdviceRequest, FinalVerdict, PrecedentCase
 
+# Scrapped for now — see api/policy_store.py's EVEROS_ENABLED docstring.
+EVEROS_ENABLED = os.environ.get("EVEROS_ENABLED", "false").lower() == "true"
+
 # EverOS scopes memory by the identity that wrote it (sender_id at add-time
 # becomes user_id at search-time) — must match the sender_id used in write().
 EVEROS_PRECEDENT_USER_ID = "adjudicator-orchestrator"
@@ -73,62 +76,64 @@ class PrecedentStore:
         )
         self._local.append(case)
 
-        content = (
-            f"[{case_id}] verdict={final_verdict} rounds={rounds_used} "
-            f"clauses={','.join(clause_ids) or 'none'}\n\n{fp}"
-        )
-        ts = int(time.time() * 1000)
-        try:
-            await self._client.post(
-                "/api/v2/memory/add",
-                json={
-                    "session_id": case_id,
-                    "app_id": self.app_id,
-                    "project_id": request.jurisdiction,
-                    "messages": [
-                        {
-                            "sender_id": "adjudicator-orchestrator",
-                            "role": "user",
-                            "timestamp": ts,
-                            "content": content,
-                        }
-                    ],
-                },
+        if EVEROS_ENABLED:
+            content = (
+                f"[{case_id}] verdict={final_verdict} rounds={rounds_used} "
+                f"clauses={','.join(clause_ids) or 'none'}\n\n{fp}"
             )
-            await self._client.post(
-                "/api/v2/memory/flush",
-                json={
-                    "session_id": case_id,
-                    "app_id": self.app_id,
-                    "project_id": request.jurisdiction,
-                },
-            )
-        except httpx.HTTPError:
-            pass  # local fallback above still records the case for this run
+            ts = int(time.time() * 1000)
+            try:
+                await self._client.post(
+                    "/api/v2/memory/add",
+                    json={
+                        "session_id": case_id,
+                        "app_id": self.app_id,
+                        "project_id": request.jurisdiction,
+                        "messages": [
+                            {
+                                "sender_id": "adjudicator-orchestrator",
+                                "role": "user",
+                                "timestamp": ts,
+                                "content": content,
+                            }
+                        ],
+                    },
+                )
+                await self._client.post(
+                    "/api/v2/memory/flush",
+                    json={
+                        "session_id": case_id,
+                        "app_id": self.app_id,
+                        "project_id": request.jurisdiction,
+                    },
+                )
+            except httpx.HTTPError:
+                pass  # local fallback above still records the case for this run
 
         return case_id
 
     async def search(self, request: AdviceRequest, top_k: int = 3) -> list[PrecedentCase]:
         fp = fingerprint(request)
-        try:
-            resp = await self._client.post(
-                "/api/v2/memory/search",
-                json={
-                    "user_id": EVEROS_PRECEDENT_USER_ID,
-                    "app_id": self.app_id,
-                    "project_id": request.jurisdiction,
-                    "query": fp,
-                    "top_k": top_k,
-                },
-            )
-            resp.raise_for_status()
-            episodes = resp.json().get("data", {}).get("episodes", [])
-            parsed = [self._parse_episode(ep, request.jurisdiction) for ep in episodes]
-            parsed = [p for p in parsed if p]
-            if parsed:
-                return parsed[:top_k]
-        except (httpx.HTTPError, ValueError, KeyError):
-            pass
+        if EVEROS_ENABLED:
+            try:
+                resp = await self._client.post(
+                    "/api/v2/memory/search",
+                    json={
+                        "user_id": EVEROS_PRECEDENT_USER_ID,
+                        "app_id": self.app_id,
+                        "project_id": request.jurisdiction,
+                        "query": fp,
+                        "top_k": top_k,
+                    },
+                )
+                resp.raise_for_status()
+                episodes = resp.json().get("data", {}).get("episodes", [])
+                parsed = [self._parse_episode(ep, request.jurisdiction) for ep in episodes]
+                parsed = [p for p in parsed if p]
+                if parsed:
+                    return parsed[:top_k]
+            except (httpx.HTTPError, ValueError, KeyError):
+                pass
 
         return self._local_search(request, top_k)
 

@@ -28,6 +28,13 @@ from .policy_loader import load_corpus
 
 POLICY_DIR = Path(__file__).resolve().parent.parent / "policy"
 
+# Scrapped for now: EverOS's semantic layer added latency and inconsistent
+# free-tier-model reliability without being load-bearing — the local corpus
+# parse below is the actual source of truth either way (see module docstring)
+# and _keyword_rank() is a perfectly good ranker on its own. Flip back on
+# with EVEROS_ENABLED=true once EverOS is stable again; nothing else changes.
+EVEROS_ENABLED = os.environ.get("EVEROS_ENABLED", "false").lower() == "true"
+
 # EverOS scopes memory by the identity that wrote it (sender_id at add-time
 # becomes user_id at search-time) — this MUST match the sender_id used in
 # scripts/load_policy.py, or every search silently returns nothing.
@@ -58,25 +65,26 @@ class PolicyStore:
         if not candidates:
             return []
 
-        try:
-            resp = await self._client.post(
-                "/api/v2/memory/search",
-                json={
-                    "user_id": EVEROS_POLICY_USER_ID,
-                    "app_id": self.app_id,
-                    "project_id": jurisdiction,
-                    "query": query,
-                    "top_k": top_k,
-                },
-            )
-            resp.raise_for_status()
-            episodes = resp.json().get("data", {}).get("episodes", [])
-            ranked_ids = self._rank_clause_ids(episodes, candidates)
-            resolved = [self._corpus[cid] for cid in ranked_ids if cid in self._corpus]
-            if resolved:
-                return resolved[:top_k]
-        except (httpx.HTTPError, ValueError, KeyError):
-            pass
+        if EVEROS_ENABLED:
+            try:
+                resp = await self._client.post(
+                    "/api/v2/memory/search",
+                    json={
+                        "user_id": EVEROS_POLICY_USER_ID,
+                        "app_id": self.app_id,
+                        "project_id": jurisdiction,
+                        "query": query,
+                        "top_k": top_k,
+                    },
+                )
+                resp.raise_for_status()
+                episodes = resp.json().get("data", {}).get("episodes", [])
+                ranked_ids = self._rank_clause_ids(episodes, candidates)
+                resolved = [self._corpus[cid] for cid in ranked_ids if cid in self._corpus]
+                if resolved:
+                    return resolved[:top_k]
+            except (httpx.HTTPError, ValueError, KeyError):
+                pass
 
         return self._keyword_rank(query, candidates, top_k)
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from .models import Clause
 
 _FRONTMATTER_RE = re.compile(r"^>\s*([a-z_]+):\s*(.*)$")
-_HEADING_RE = re.compile(r"^##\s+(§[\w.\-]+)\s+—\s+(.+?)\s+\{#([a-z0-9\-]+)\}\s*$")
+_HEADING_RE = re.compile(r"^##\s+(.+?)\s+—\s+(.+?)\s+\{#([a-z0-9\-]+)\}\s*$")
 _SEVERITY_RE = re.compile(r"^severity:\s*(blocking|conditional|advisory)\s*$")
 
 

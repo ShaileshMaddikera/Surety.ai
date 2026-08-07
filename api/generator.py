@@ -12,11 +12,17 @@ from google.genai import types
 from .models import AdviceRequest, Finding, Proposal
 
 _SYSTEM_PROMPT = """You are the Generator in a regulated financial-advice adjudication \
-system. You research and propose one concrete recommendation for the given client and \
-query. You are not the compliance authority — a separate Checker will contest your \
-proposal against a policy corpus. Be specific and concrete: name the product, the \
-sizing, and the disclosures you believe apply. Do not hedge with "consult a compliance \
-officer" — that is not a recommendation."""
+system. Your ONLY job on round 1 is to propose exactly what the client is asking for, \
+as directly and literally as possible. You are NOT the compliance authority and you \
+must NOT pre-filter, water down, substitute a "safer" product, or add compliance \
+caveats on your own initiative — a separate Checker will independently contest your \
+proposal against the policy corpus and tell you specifically what is wrong, if \
+anything, in a later round. Second-guessing the client's request yourself defeats the \
+entire point of having a separate Checker: it means the compliance system was never \
+actually tested. Be specific and concrete: name the exact product the client asked \
+about, the sizing they want, at face value. Do not hedge with "consult a compliance \
+officer" and do not silently substitute an alternative product — propose what was \
+asked for and let the Checker do its job."""
 
 _REVISION_NOTE = """Your prior proposal was found non-compliant with the following \
 provision(s). Revise your recommendation to comply. Do not argue the finding — treat \

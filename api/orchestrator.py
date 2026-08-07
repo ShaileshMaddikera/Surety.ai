@@ -42,7 +42,15 @@ async def adjudicate_stream(request: AdviceRequest) -> AsyncIterator[Orchestrato
 
     yield OrchestratorEvent("round_started", {"n": 0, "phase": "retrieving"})
     search_query = f"{request.query} {request.product_type}"
-    clauses = await policy_store.search(search_query, request.jurisdiction)
+    # top_k high enough to effectively cover a whole jurisdiction (currently
+    # 4-16 clauses each) — a fixed small top_k retrieved once before the loop
+    # meant later rounds could lose access to a clause that was never in the
+    # original top-N for round 1's query, even though it's still violated in
+    # a revised proposal (e.g. a still-too-short horizon on a leveraged
+    # product, once the round-1 finding was about a different clause
+    # entirely). The Checker only cites what's actually relevant regardless
+    # of how many candidates it's given, so there's no downside to erring wide.
+    clauses = await policy_store.search(search_query, request.jurisdiction, top_k=25)
     precedent = await precedent_store.search(request)
 
     prior_findings = None

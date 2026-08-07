@@ -139,6 +139,19 @@ everos server start
   inference`, which manifests as memory/add succeeding (LLM extraction works)
   but the vector index silently never getting populated. A few dollars of
   prepaid balance is enough for a very large number of calls.
+- **Pick a plain instruct model for `EVEROS_LLM__MODEL`, not a reasoning
+  model.** `openai/gpt-oss-20b:free` (an early choice here) burns hidden
+  chain-of-thought tokens before producing output; under the free tier's
+  effective token ceiling this silently starves EverOS's structured-
+  extraction calls of room to actually answer — `finish_reason: "length"`
+  with `content: null`, no error surfaced. It gets *worse* the longer/more
+  complex the source clause is (exactly backwards from what you want), which
+  is why a load can succeed for short financial clauses while every longer
+  Medicare/MiFID clause times out or the episode silently never appears in
+  search results despite `/memory/add` returning 200. Diagnose by calling
+  OpenRouter directly with a small `max_tokens` and checking whether
+  `reasoning` comes back populated. `google/gemma-*-it:free`-style instruct
+  models don't have this problem.
 
 **The real memory/search response shape** is not what the README's curl
 examples suggest at a glance:
