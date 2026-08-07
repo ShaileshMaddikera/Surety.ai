@@ -7,12 +7,17 @@
     Cost per review        vs. a human analyst baseline
     Hallucinated citations dropped                  <- reported, not hidden
 
-Requires ANTHROPIC_API_KEY (and ideally EverOS running) to actually call the
-models. `python -m eval.run_eval`
+Requires GEMINI_API_KEY. `python -m eval.run_eval`
+
+Cases run concurrently (bounded by CONCURRENCY) — each is an independent
+adjudication against its own request, so there's no reason to serialize them
+and wait 40x the per-case latency.
 """
 
 import asyncio
 import json
+import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -28,6 +33,7 @@ from api.orchestrator import adjudicate_stream  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "cases.json"
 RESULTS_PATH = Path(__file__).resolve().parent / "results.json"
+CONCURRENCY = int(os.environ.get("EVAL_CONCURRENCY", "3"))
 
 HUMAN_ANALYST_COST_PER_REVIEW_USD = 45.00  # rough industry baseline for a manual suitability review
 
@@ -83,27 +89,37 @@ async def run_case(case: dict) -> dict:
     return result
 
 
-async def main() -> None:
-    cases = json.loads(CASES_PATH.read_text())
-    print(f"Running {len(cases)} cases against the live orchestrator...\n")
-
-    results = []
-    start = time.monotonic()
-    for case in cases:
-        print(f"  {case['case_id']:16s} ({case['bucket']:11s}) ... ", end="", flush=True)
+async def run_case_bounded(sem: asyncio.Semaphore, case: dict) -> dict:
+    async with sem:
+        # Stagger start times — without this, N concurrent tasks fire their
+        # first Gemini call in the same instant, which is exactly what
+        # triggers a synchronized burst of 429s in the first place.
+        await asyncio.sleep(random.uniform(0, 2.0))
         try:
             r = await run_case(case)
         except Exception as e:  # noqa: BLE001
-            print(f"ERROR: {e}")
-            results.append({"case_id": case["case_id"], "bucket": case["bucket"], "error": str(e)})
-            continue
+            print(f"  {case['case_id']:16s} ({case['bucket']:11s}) ... ERROR: {e}", flush=True)
+            return {"case_id": case["case_id"], "bucket": case["bucket"], "error": str(e)}
         mark = "ok" if r.get("correct", True) else "MISS"
-        print(f"{r['final_verdict']:24s} rounds={r['rounds_used']} [{mark}]")
-        results.append(r)
+        print(
+            f"  {case['case_id']:16s} ({case['bucket']:11s}) ... "
+            f"{r['final_verdict']:24s} rounds={r['rounds_used']} [{mark}]",
+            flush=True,
+        )
+        return r
+
+
+async def main() -> None:
+    cases = json.loads(CASES_PATH.read_text())
+    print(f"Running {len(cases)} cases against the live orchestrator (concurrency={CONCURRENCY})...\n")
+
+    start = time.monotonic()
+    sem = asyncio.Semaphore(CONCURRENCY)
+    results = await asyncio.gather(*(run_case_bounded(sem, case) for case in cases))
     elapsed = time.monotonic() - start
 
     RESULTS_PATH.write_text(json.dumps(results, indent=2))
-    report(results, elapsed)
+    report(list(results), elapsed)
 
 
 def report(results: list[dict], elapsed: float) -> None:

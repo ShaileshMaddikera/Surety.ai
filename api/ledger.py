@@ -13,7 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 
-from .models import AdviceRequest, AuditRecord, GateResult
+from .models import AdviceRequest, AuditRecord, GateResult, PrecedentCase
 
 # Approximate Gemini 2.5 Flash PAID-TIER pricing (USD per million tokens), used
 # only as a cost *estimate* for the ledger bar / eval report once free-tier
@@ -68,6 +68,19 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS precedent_cases (
+                case_id TEXT PRIMARY KEY,
+                jurisdiction TEXT,
+                fingerprint TEXT,
+                final_verdict TEXT,
+                clause_ids_json TEXT,
+                rounds_used INTEGER,
+                created_at TEXT
+            )
+            """
+        )
 
 
 def estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
@@ -106,6 +119,43 @@ def record_audit(record: AuditRecord) -> None:
                 record.created_at.isoformat(),
             ),
         )
+
+
+def record_precedent(case: PrecedentCase) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO precedent_cases VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                case.case_id,
+                case.jurisdiction,
+                case.fingerprint,
+                case.final_verdict,
+                json.dumps(case.clause_ids),
+                case.rounds_used,
+                case.created_at.isoformat(),
+            ),
+        )
+
+
+def all_precedent_cases() -> list[PrecedentCase]:
+    """Hydrate the in-memory PrecedentStore fallback from disk at startup, so
+    accumulated precedent survives a server restart instead of resetting to
+    empty every time — without this, "rounds fall as precedent accumulates"
+    would only ever be true within a single process lifetime.
+    """
+    with _conn() as conn:
+        rows = conn.execute("SELECT * FROM precedent_cases ORDER BY created_at ASC").fetchall()
+    return [
+        PrecedentCase(
+            case_id=r["case_id"],
+            jurisdiction=r["jurisdiction"],
+            fingerprint=r["fingerprint"],
+            final_verdict=r["final_verdict"],
+            clause_ids=json.loads(r["clause_ids_json"]),
+            rounds_used=r["rounds_used"],
+        )
+        for r in rows
+    ]
 
 
 def get_ledger_summary() -> dict:

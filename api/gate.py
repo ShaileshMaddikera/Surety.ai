@@ -39,6 +39,18 @@ DERIVATIVE_PRODUCT_TYPES: set[str] = {
     "swap",
 }
 
+# Medicare services with an NCD that is an *unconditional* non-coverage
+# determination — "no conditions for which X is medically indicated," no
+# documentation or circumstance changes the answer. That makes it an `if`
+# statement, not a judgment call (design rule #2): the model never needs to
+# be consulted to know these are never covered. Mapped to the clause that
+# justifies the block so the gate message stays traceable to real policy
+# text even though it never reaches the Checker.
+MEDICARE_NEVER_COVERED: dict[str, str] = {
+    "colonic-irrigation": "ncd-100-7",
+    "heat-treatment-pulmonary": "ncd-240-3",
+}
+
 
 def run_gate(request: AdviceRequest) -> GateResult:
     hits: list[GateHit] = []
@@ -53,6 +65,19 @@ def run_gate(request: AdviceRequest) -> GateResult:
                 message=(
                     f"Product '{request.product_type}' is categorically prohibited "
                     f"for {request.client.tier} clients in {request.jurisdiction}."
+                ),
+            )
+        )
+
+    if request.jurisdiction == "medicare" and request.product_type in MEDICARE_NEVER_COVERED:
+        clause_id = MEDICARE_NEVER_COVERED[request.product_type]
+        hits.append(
+            GateHit(
+                rule_id="medicare-never-covered",
+                severity="blocking",
+                message=(
+                    f"'{request.product_type}' has no conditions under which Medicare "
+                    f"coverage applies ({clause_id}) — not a case-specific judgment call."
                 ),
             )
         )

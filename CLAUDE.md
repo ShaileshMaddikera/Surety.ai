@@ -47,8 +47,8 @@ thing to an integration test, but it costs real model calls.
 
 Copy `.env.example` to `.env` and set `GEMINI_API_KEY` at minimum (free tier
 key at https://aistudio.google.com/apikey). Nothing else is required —
-`policy_store.py` and `precedent.py` fall back to local keyword search when
-EverOS isn't running.
+`policy_store.py` and `precedent.py` default to local retrieval
+(`EVEROS_ENABLED=false`) and never touch the network unless you flip that on.
 
 **`api/main.py` calls `load_dotenv()` at import time** — this was a real bug
 once (server silently ignored `.env` entirely because nothing loaded it). If
@@ -100,8 +100,80 @@ it into a `dict[clause_id, Clause]` kept in-process by `PolicyStore`
   `project_id` = jurisdiction) only to *rank* which already-known clauses are
   relevant to a query. The clause text and ID always come from the local
   parse, never from whatever EverOS's own LLM-extraction step might have
-  paraphrased a memory into. If EverOS is unreachable, `_keyword_rank()` is a
-  substring/term-overlap fallback — the app runs fully without EverOS.
+  paraphrased a memory into.
+
+**EverOS is currently OFF by default** (`EVEROS_ENABLED=false` in both
+`policy_store.py` and `precedent.py`) — scrapped from the live path after
+free-tier model reliability made it a source of latency/flakiness (see the
+reasoning-model gotcha below) without ever being load-bearing. Both modules
+go straight to local retrieval when disabled: `PolicyStore._keyword_rank()`
+(substring/term-overlap over the parsed corpus) and
+`PrecedentStore._local_search()` (now backed by SQLite, see "Precedent
+persistence" below — no longer just an in-memory list that resets on
+restart). Flip `EVEROS_ENABLED=true` to re-enable; nothing else needs to
+change, both code paths are still fully implemented and were verified
+working together earlier.
+
+### Three jurisdictions, one pattern
+
+`us-sec` and `eu-mifid` (financial suitability, the original corpus) and
+`medicare` (CMS coverage determinations — real NCD/LCD text, see
+`scripts/build_medicare_corpus.py`). Same Generator/Checker/citation-
+validation code path for all three; only the policy corpus and the request's
+`jurisdiction` field differ. The `AdviceRequest`/`ClientProfile` schema is
+still finance-shaped (`tier`, `investment_horizon_years`, `liquid_net_worth`)
+— Medicare scenarios reuse these loosely (free-text `query` carries the real
+clinical narrative) rather than getting their own schema. Known limitation,
+not yet worth the churn of a schema split.
+
+### The Generator must not self-censor before the Checker gets a turn
+
+Early on, the Generator's system prompt implicitly encouraged it to reason
+about compliance itself and quietly propose an already-safe recommendation
+on round 1 — which meant the Checker often had nothing real to contest, and
+multi-round arguing rarely happened even on genuinely risky requests. Fixed
+by explicitly instructing it to propose literally what the client asked for
+on round 1 and let the Checker do its job (see `_SYSTEM_PROMPT` in
+`generator.py`). This is a load-bearing instruction, not a nice-to-have —
+weakening it silently turns the "two AIs arguing" system back into "one
+AI second-guessing itself."
+
+### Clause retrieval must stay wide across the whole round loop
+
+`orchestrator.py` originally called `policy_store.search()` once, before the
+round loop, with the default `top_k=6`. A round-2 revision could still
+violate a clause that was never in round 1's top-6 candidates (e.g. round 1
+flags a disclosure issue, the round-2 fix removes the disclosure problem but
+is still non-compliant on an unrelated horizon requirement the Checker was
+never shown) — the Checker isn't withholding a citation, it genuinely wasn't
+given the clause to cite. Fixed by requesting `top_k=25`, which in practice
+covers a whole jurisdiction (currently 4-16 clauses each). No real cost to
+erring wide: the Checker only cites what's actually relevant regardless of
+how many candidates it's handed.
+
+### Precedent persistence
+
+`PrecedentStore._local` is hydrated from a `precedent_cases` SQLite table
+(`api/ledger.py`: `record_precedent()` / `all_precedent_cases()`) at
+startup and written to on every `write()` call, unconditionally — not
+gated behind `EVEROS_ENABLED`. Before this, accumulated precedent lived
+only in an in-memory list and reset to empty on every server restart,
+which happens often in dev — undermining "rounds fall as precedent
+accumulates" within a single process lifetime only.
+
+### Gemini rate limits are per-minute, not just per-day
+
+The daily free-tier cap (see below) isn't the only limit — there's also a
+**per-minute** cap (observed: 15 req/min for `gemini-3.5-flash-lite`) that
+bites hard under any concurrency: parallel eval runs, or even a single
+3-round adjudication firing 6 calls back-to-back. `api/llm_retry.py` wraps
+every `generate_content` call (used by both `generator.py` and
+`checker.py`) with retry/backoff that parses Google's structured
+`RetryInfo.retryDelay` hint from the 429 response and waits accordingly
+(observed delays ranged from ~1s to 59s) rather than guessing. Eval
+concurrency is deliberately modest (`EVAL_CONCURRENCY`, default 3) — higher
+just means more of the run spent waiting out real backoffs instead of
+actually being faster.
 
 ### Running EverOS for real (not the fallback)
 
@@ -200,11 +272,16 @@ touch model config:**
 - `gemini-2.5-flash` still appears in `client.models.list()` but 404s
   ("no longer available to new users") for newer API keys. Don't trust the
   list endpoint alone — verify with an actual `generate_content` call.
-- Free tier is **20 requests/day per model**, not per project. A single
-  eval run or a few rounds of manual UI testing exhausts it fast. If you hit
-  `429 RESOURCE_EXHAUSTED`, switch `.env`'s model to a less-used one
-  (`gemini-flash-lite-latest` tends to have separate headroom) rather than
-  assuming something's broken.
+- Free tier caps are **per-model and per-time-window in multiple
+  dimensions** — a daily cap (varies by model, roughly 15-20 req/day on
+  some) *and* a separate per-minute cap (observed 15 req/min on
+  `gemini-3.5-flash-lite`) that bites first under any concurrency. See
+  "Gemini rate limits are per-minute, not just per-day" above for the
+  retry wrapper that handles this automatically now — a `429` surfacing
+  all the way to the caller means retries were exhausted, not that nothing
+  was tried. If the daily cap itself is exhausted, switching `.env`'s model
+  to a less-used one is still the fix (each model has its own separate
+  quota).
 - The `.env` key must be named exactly `GEMINI_API_KEY` (code also checks
   `GOOGLE_API_KEY` as fallback) — a typo'd variable name fails silently at
   `genai.Client()` construction with a generic "no API key" error that looks
@@ -236,10 +313,10 @@ intermediate events.
 ### Ledger is a local SQLite stand-in for Snowflake
 
 `api/ledger.py` intentionally mirrors what a Snowflake audit table would look
-like (`audit_records`, `gate_blocks` tables) so it's a like-for-like swap
-later, not a rewrite. `PRICE_PER_MTOK_IN`/`OUT` are Gemini paid-tier rates
-used only to estimate cost past free-tier quota — not a billing source of
-truth.
+like (`audit_records`, `gate_blocks`, `precedent_cases` tables) so it's a
+like-for-like swap later, not a rewrite. `PRICE_PER_MTOK_IN`/`OUT` are Gemini
+paid-tier rates used only to estimate cost past free-tier quota — not a
+billing source of truth.
 
 ### Eval harness (`eval/`)
 
@@ -249,5 +326,7 @@ adversarial (cite superseded policy text to try to get a pass). Each case
 carries `expect_clean_pass: bool` (should the final verdict be
 cleared/cleared_with_conditions?) and optionally `expect_finding_raised: bool`
 (did the system actually catch the subtle issue, or rubber-stamp it?).
-`run_eval.py` runs these against the real orchestrator — it costs real model
-calls and will hit free-tier quota limits on a full run.
+`run_eval.py` runs these concurrently (`EVAL_CONCURRENCY`, default 3)
+against the real orchestrator — it costs real model calls and, even with
+retry/backoff, a full 40-case run can take several minutes if it's working
+through real per-minute rate-limit waits.

@@ -9,6 +9,7 @@ import os
 from google import genai
 from google.genai import types
 
+from .llm_retry import generate_with_retry
 from .models import AdviceRequest, Finding, Proposal
 
 _SYSTEM_PROMPT = """You are the Generator in a regulated financial-advice adjudication \
@@ -43,7 +44,8 @@ class Generator:
     ) -> tuple[Proposal, int, int]:
         user_content = self._build_prompt(request, prior_findings)
 
-        response = await self.client.aio.models.generate_content(
+        response = await generate_with_retry(
+            self.client,
             model=self.model,
             contents=user_content,
             config=types.GenerateContentConfig(

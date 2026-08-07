@@ -88,6 +88,7 @@ export function RequestForm({ onSubmit, submitting }: { onSubmit: (r: AdviceRequ
           >
             <option value="us-sec">us-sec</option>
             <option value="eu-mifid">eu-mifid</option>
+            <option value="medicare">medicare</option>
           </select>
         </div>
         <div>

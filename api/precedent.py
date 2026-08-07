@@ -14,6 +14,7 @@ import uuid
 
 import httpx
 
+from .ledger import all_precedent_cases, init_db, record_precedent
 from .models import AdviceRequest, FinalVerdict, PrecedentCase
 
 # Scrapped for now — see api/policy_store.py's EVEROS_ENABLED docstring.
@@ -55,7 +56,12 @@ class PrecedentStore:
         self.everos_url = os.environ.get("EVEROS_URL", "http://127.0.0.1:8000")
         self.app_id = os.environ.get("EVEROS_APP_ID", "adjudicator")
         self._client = httpx.AsyncClient(base_url=self.everos_url, timeout=10.0)
-        self._local: list[PrecedentCase] = []  # fallback store when EverOS is unreachable
+        # Local fallback store — used whenever EverOS is disabled/unreachable
+        # (see EVEROS_ENABLED). Hydrated from SQLite at startup so precedent
+        # accumulated in earlier runs survives a server restart instead of
+        # resetting to empty every time.
+        init_db()
+        self._local: list[PrecedentCase] = all_precedent_cases()
 
     async def write(
         self,
@@ -75,6 +81,7 @@ class PrecedentStore:
             rounds_used=rounds_used,
         )
         self._local.append(case)
+        record_precedent(case)
 
         if EVEROS_ENABLED:
             content = (

@@ -1,10 +1,15 @@
 # Adjudicator
 
-A two-model compliance system for regulated financial advice. A **Generator**
-proposes a recommendation; a **Checker** contests it against a versioned policy
-corpus, citing specific clauses. They exchange up to 3 rounds. The output is an
-audit record proving why the system said what it said — not just an approved
-recommendation.
+A two-model compliance system for regulated advice. A **Generator** proposes
+a recommendation, taking the client/query at face value; a **Checker**
+contests it against a versioned policy corpus, citing specific clauses —
+server-side validation means a hallucinated citation can never reach the UI.
+They exchange up to 3 rounds. The output is an audit record proving why the
+system said what it said — not just an approved recommendation.
+
+Three jurisdictions ship today: `us-sec` and `eu-mifid` (financial
+suitability) and `medicare` (CMS coverage determinations — real NCD/LCD
+text). Same Generator/Checker pattern for all three.
 
 Full design rationale in [`ADJUDICATOR_SPEC.md`](../ADJUDICATOR_SPEC.md).
 
@@ -12,11 +17,14 @@ Full design rationale in [`ADJUDICATOR_SPEC.md`](../ADJUDICATOR_SPEC.md).
 
 - **API**: FastAPI + SSE (`api/`)
 - **Web**: React + Vite + TypeScript + Tailwind (`web/`)
-- **Policy + precedent store**: [EverOS](https://github.com/EverMind-AI/EverOS) — a local-first
-  memory runtime, used here with `project_id` as the jurisdiction scope key.
-  Clause-ID resolution and quoted text always come from a local parse of
-  `policy/**/*.md` (never from EverOS's own paraphrase), so a fabricated
-  citation can never slip through even if the memory layer drifts.
+- **Policy + precedent store**: local by default (`EVEROS_ENABLED=false`) —
+  clause retrieval is a keyword ranker over `policy/**/*.md`, precedent is
+  SQLite-backed and survives restarts. Clause-ID resolution and quoted text
+  always come from the local parse either way, never from a paraphrase, so a
+  fabricated citation can't slip through regardless of retrieval backend.
+  [EverOS](https://github.com/EverMind-AI/EverOS) integration is fully built
+  and was verified working, just disabled for now — see CLAUDE.md if you
+  want to re-enable it (`EVEROS_ENABLED=true`).
 - **Ledger**: local SQLite (`api/ledger.py`) standing in for Snowflake — same
   audit-record schema, swap the module later.
 
@@ -29,18 +37,8 @@ pip install -r requirements.txt
 
 cp .env.example .env
 # Fill in GEMINI_API_KEY at minimum — free tier key at https://aistudio.google.com/apikey.
-# EverOS's own OPENROUTER/DEEPINFRA keys are optional — policy_store.py and
-# precedent.py fall back to local keyword search when EverOS is unreachable
-# or unconfigured, so the system runs end-to-end on just the Gemini key.
-```
-
-### Run EverOS (optional but recommended)
-
-```bash
-pip install everos
-everos init      # paste OpenRouter + DeepInfra keys if you have them
-everos server start   # keep running in its own terminal
-python -m scripts.load_policy    # loads policy/**/*.md into EverOS
+# That's the only required key. Everything else (EverOS's own provider keys)
+# is only needed if you flip EVEROS_ENABLED=true.
 ```
 
 ### Run the API
@@ -95,3 +93,22 @@ not because a model was retrained.
   excluded from live retrieval.
 - **Bounded rounds.** `api/orchestrator.py` caps at `MAX_ROUNDS` (default 3) in
   code. No resolution within the cap escalates to human review.
+- **The Generator proposes literally, on purpose.** It's instructed not to
+  pre-filter or substitute a "safer" product on round 1 — that's the
+  Checker's job. A Generator that self-censors before the Checker gets a
+  turn means the compliance system was never actually tested.
+- **Retrieval stays wide across the whole round loop** (`top_k=25`, in
+  practice a whole jurisdiction), not just round 1 — a round-2 revision can
+  still violate a clause the Checker was never shown otherwise.
+- **Precedent persists.** `api/ledger.py`'s `precedent_cases` table survives
+  restarts, so "rounds fall as precedent accumulates" is true across runs,
+  not just within one process's lifetime.
+- **Free-tier rate limits are handled, not just hoped around.**
+  `api/llm_retry.py` retries on 429 using Google's own `retryDelay` hint
+  (with jitter, so concurrent callers don't retry in lockstep) rather than
+  guessing a backoff.
+
+Adding more Medicare clauses: `scripts/build_medicare_corpus.py` converts a
+curated slice of real CMS NCD/LCD records (from
+`context/medicare-coverage-database/`) into the standard clause format —
+extend its `CURATED_NCD`/`CURATED_LCD` lists and re-run.

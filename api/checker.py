@@ -22,6 +22,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from .llm_retry import generate_with_retry
 from .models import Adjudication, Clause, Finding, PrecedentCase, Proposal
 from .policy_store import PolicyStore
 
@@ -68,7 +69,8 @@ class Checker:
 
         user_content = self._build_prompt(proposal, clauses, precedent)
 
-        response = await self.client.aio.models.generate_content(
+        response = await generate_with_retry(
+            self.client,
             model=self.model,
             contents=user_content,
             config=types.GenerateContentConfig(
