@@ -16,6 +16,15 @@ import httpx
 
 from .models import AdviceRequest, FinalVerdict, PrecedentCase
 
+# EverOS scopes memory by the identity that wrote it (sender_id at add-time
+# becomes user_id at search-time) — must match the sender_id used in write().
+EVEROS_PRECEDENT_USER_ID = "adjudicator-orchestrator"
+
+_CASE_ID_RE = re.compile(r"\bprec-[a-f0-9]{6,}\b")
+_VERDICT_RE = re.compile(r"verdict[=:]\s*\"?([a-z_]+)\"?")
+_CLAUSES_RE = re.compile(r"clauses[=:]\s*\"?([a-z0-9,\-]*)\"?")
+_ROUNDS_RE = re.compile(r"rounds[=:]\s*(\d+)")
+
 
 def fingerprint(request: AdviceRequest) -> str:
     c = request.client
@@ -105,7 +114,7 @@ class PrecedentStore:
             resp = await self._client.post(
                 "/api/v2/memory/search",
                 json={
-                    "user_id": "adjudicator-checker",
+                    "user_id": EVEROS_PRECEDENT_USER_ID,
                     "app_id": self.app_id,
                     "project_id": request.jurisdiction,
                     "query": fp,
@@ -113,9 +122,8 @@ class PrecedentStore:
                 },
             )
             resp.raise_for_status()
-            data = resp.json()
-            hits = data.get("results") or data.get("memories") or data.get("data") or []
-            parsed = [self._parse_hit(h, request.jurisdiction) for h in hits]
+            episodes = resp.json().get("data", {}).get("episodes", [])
+            parsed = [self._parse_episode(ep, request.jurisdiction) for ep in episodes]
             parsed = [p for p in parsed if p]
             if parsed:
                 return parsed[:top_k]
@@ -132,24 +140,28 @@ class PrecedentStore:
         return (same_product or same_jurisdiction)[-top_k:][::-1]
 
     @staticmethod
-    def _parse_hit(hit: dict, jurisdiction: str) -> PrecedentCase | None:
-        text = hit.get("content") or hit.get("text") or hit.get("memory") or ""
-        m = re.match(
-            r"^\[(?P<id>[a-z0-9\-]+)\]\s+verdict=(?P<verdict>\S+)\s+rounds=(?P<rounds>\d+)\s+"
-            r"clauses=(?P<clauses>\S*)\n\n(?P<fp>.*)",
-            text.strip(),
-            re.DOTALL,
-        )
-        if not m:
+    def _parse_episode(ep: dict, jurisdiction: str) -> PrecedentCase | None:
+        # Same situation as policy_store.py: EverOS rewrites what we wrote
+        # into a paraphrased episode summary. The case_id token itself tends
+        # to survive (distinctive uuid-like string); verdict/rounds/clauses
+        # are best-effort extraction, not safety-critical the way clause
+        # citation validation is — precedent is advisory context for the
+        # Checker, never used to justify a Finding on its own.
+        text = " ".join(filter(None, (ep.get("summary"), ep.get("episode"), ep.get("subject"))))
+        id_m = _CASE_ID_RE.search(text)
+        if not id_m:
             return None
-        clauses = [c for c in m.group("clauses").split(",") if c and c != "none"]
+        verdict_m = _VERDICT_RE.search(text)
+        clauses_m = _CLAUSES_RE.search(text)
+        rounds_m = _ROUNDS_RE.search(text)
+        clauses = [c for c in (clauses_m.group(1).split(",") if clauses_m else []) if c and c != "none"]
         return PrecedentCase(
-            case_id=m.group("id"),
+            case_id=id_m.group(0),
             jurisdiction=jurisdiction,
-            fingerprint=m.group("fp"),
-            final_verdict=m.group("verdict"),  # type: ignore[arg-type]
+            fingerprint=text,
+            final_verdict=(verdict_m.group(1) if verdict_m else "escalated"),  # type: ignore[arg-type]
             clause_ids=clauses,
-            rounds_used=int(m.group("rounds")),
+            rounds_used=int(rounds_m.group(1)) if rounds_m else 1,
         )
 
     async def aclose(self) -> None:

@@ -28,6 +28,11 @@ from .policy_loader import load_corpus
 
 POLICY_DIR = Path(__file__).resolve().parent.parent / "policy"
 
+# EverOS scopes memory by the identity that wrote it (sender_id at add-time
+# becomes user_id at search-time) — this MUST match the sender_id used in
+# scripts/load_policy.py, or every search silently returns nothing.
+EVEROS_POLICY_USER_ID = "policy-corpus"
+
 
 class PolicyStore:
     def __init__(self) -> None:
@@ -57,7 +62,7 @@ class PolicyStore:
             resp = await self._client.post(
                 "/api/v2/memory/search",
                 json={
-                    "user_id": "adjudicator-checker",
+                    "user_id": EVEROS_POLICY_USER_ID,
                     "app_id": self.app_id,
                     "project_id": jurisdiction,
                     "query": query,
@@ -65,10 +70,8 @@ class PolicyStore:
                 },
             )
             resp.raise_for_status()
-            data = resp.json()
-            hits = data.get("results") or data.get("memories") or data.get("data") or []
-            ranked_ids = [self._extract_clause_id(h) for h in hits]
-            ranked_ids = [cid for cid in ranked_ids if cid]
+            episodes = resp.json().get("data", {}).get("episodes", [])
+            ranked_ids = self._rank_clause_ids(episodes, candidates)
             resolved = [self._corpus[cid] for cid in ranked_ids if cid in self._corpus]
             if resolved:
                 return resolved[:top_k]
@@ -78,10 +81,21 @@ class PolicyStore:
         return self._keyword_rank(query, candidates, top_k)
 
     @staticmethod
-    def _extract_clause_id(hit: dict) -> str | None:
-        text = hit.get("content") or hit.get("text") or hit.get("memory") or ""
-        m = re.match(r"^\[([a-z0-9\-]+)\]", text.strip())
-        return m.group(1) if m else None
+    def _rank_clause_ids(episodes: list[dict], candidates: list[Clause]) -> list[str]:
+        # EverOS's own LLM rewrites stored content into an episode summary —
+        # it isn't the verbatim "[clause-id] ..." text we wrote (that's the
+        # whole point of resolving clause_id/quoted_provision locally, see
+        # module docstring). In practice the clause ID token itself survives
+        # the rewrite (it's a compact, distinctive identifier), so scan the
+        # episode text for known IDs rather than assuming any fixed format.
+        # `episodes` arrives pre-sorted by EverOS's relevance score.
+        seen: list[str] = []
+        for ep in episodes:
+            text = " ".join(filter(None, (ep.get("summary"), ep.get("episode"), ep.get("subject"))))
+            for c in candidates:
+                if c.id in text and c.id not in seen:
+                    seen.append(c.id)
+        return seen
 
     @staticmethod
     def _keyword_rank(query: str, candidates: list[Clause], top_k: int) -> list[Clause]:

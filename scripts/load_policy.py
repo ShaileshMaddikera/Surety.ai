@@ -35,7 +35,10 @@ def main() -> None:
     corpus = load_corpus(POLICY_DIR)
     print(f"Parsed {len(corpus)} current clauses from {POLICY_DIR}")
 
-    with httpx.Client(base_url=EVEROS_URL, timeout=30.0) as client:
+    # Free-tier OpenRouter models can be slow (boundary-detection LLM calls
+    # happen synchronously on /memory/add in "agent" memorize mode) — give it
+    # real headroom rather than timing out mid-extraction.
+    with httpx.Client(base_url=EVEROS_URL, timeout=120.0) as client:
         try:
             health = client.get("/health")
             health.raise_for_status()

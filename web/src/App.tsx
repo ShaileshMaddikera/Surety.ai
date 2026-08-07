@@ -153,6 +153,9 @@ export default function App() {
           )}
 
           <main className="flex-1 px-8 py-8 overflow-y-auto">
+            {submitting && !progress && rounds.length === 0 && (
+              <p className="font-data text-sm text-annotation">Connecting to adjudicator…</p>
+            )}
             {progress && <ProgressBanner progress={progress} startedAt={startedAt} />}
             {selectedRound && !progress && (
               <ProposalPane

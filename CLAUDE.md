@@ -103,6 +103,66 @@ it into a `dict[clause_id, Clause]` kept in-process by `PolicyStore`
   paraphrased a memory into. If EverOS is unreachable, `_keyword_rank()` is a
   substring/term-overlap fallback — the app runs fully without EverOS.
 
+### Running EverOS for real (not the fallback)
+
+EverOS is a separate process with its own dependency tree — install it into
+its own venv (`.venv-everos/`), not the app's `.venv/`. Reason: EverOS needs a
+much newer `starlette` than our pinned `fastapi==0.115.6` allows; forcing that
+upgrade into the shared venv risks breaking the app. They only ever talk over
+HTTP, so isolation costs nothing.
+
+**Hard requirements to even start:** `everos server start` refuses to boot at
+all (not degraded mode — full startup failure) unless `EVEROS_LLM__API_KEY`,
+`EVEROS_EMBEDDING__API_KEY`, and `EVEROS_RERANK__API_KEY` are set. It reads
+these from the current working directory's `.env` when started from inside
+`adjudicator/` — but only if actually exported into the process environment;
+just having a local `.env` file present was not sufficient in testing. Export
+explicitly before starting:
+```bash
+cd adjudicator && source .venv-everos/bin/activate
+set -a; source .env; set +a
+everos server start
+```
+
+**Model/cost gotchas:**
+- everos.toml's shipped default LLM (`openai/gpt-4.1-mini` via OpenRouter) is
+  a paid pass-through that needs real credits — boundary detection requests
+  up to 65536 max_tokens internally, which a $0 OpenRouter account can't
+  afford (402). Point `EVEROS_LLM__MODEL` at one of OpenRouter's actual
+  `:free` models instead (current ones rotate — check openrouter.ai/models).
+- OpenRouter's free-model tier is capped at **50 requests/day** by default
+  (a handful of policy clauses will exhaust it — extraction takes several
+  LLM calls per clause). Adding **$10 of OpenRouter credit** raises this to
+  1000/day; the $10 itself isn't spent since free models stay $0/request.
+- DeepInfra (embedding/rerank) has no meaningful free tier — a $0-balance key
+  fails every embedding call with `402: You need positive balance to do
+  inference`, which manifests as memory/add succeeding (LLM extraction works)
+  but the vector index silently never getting populated. A few dollars of
+  prepaid balance is enough for a very large number of calls.
+
+**The real memory/search response shape** is not what the README's curl
+examples suggest at a glance:
+```
+{"request_id": "...", "data": {"episodes": [...], "profiles": [...], "agent_cases": [...], ...}}
+```
+`episodes[]` is what we use — each has `summary`/`episode`/`subject` text
+that EverOS's own LLM generated from what we wrote, NOT verbatim. It reliably
+preserves distinctive tokens (our clause IDs, our `prec-xxxxxxxxxx` case IDs)
+even after rewriting, so `PolicyStore._rank_clause_ids()` and
+`PrecedentStore._parse_episode()` scan the episode text for those tokens
+rather than assuming any fixed format. Getting this shape wrong the first
+time crashed with `AttributeError: 'str' object has no attribute 'get'` —
+worth knowing before "fixing" the parsing again from scratch.
+
+**Memory is scoped by the identity that wrote it.** `sender_id` at
+`/memory/add` time becomes the `user_id` you must search with — searching as
+a different `user_id` than you wrote with returns silently empty results (all
+episode/profile/etc. arrays present but zero-length, no error). We write
+policy as `sender_id="policy-corpus"` and precedent as
+`sender_id="adjudicator-orchestrator"`; the corresponding
+`EVEROS_POLICY_USER_ID`/`EVEROS_PRECEDENT_USER_ID` constants in
+`policy_store.py`/`precedent.py` must keep matching if either changes.
+
 ### Versioned policy, supersession
 
 A clause file's frontmatter (`> effective:`, `> supersedes:`, `> superseded_by:`,

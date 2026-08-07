@@ -35,6 +35,12 @@ def health() -> dict:
 @app.post("/adjudicate")
 async def adjudicate(request: AdviceRequest):
     async def event_gen():
+        # Browsers (Chrome in particular) hold back small early chunks of a
+        # streamed fetch response until enough bytes accumulate, so the first
+        # real event — often under 100 bytes — can sit invisible client-side
+        # for a while even though the server sent it immediately. Padding the
+        # very first frame past that threshold forces an immediate flush.
+        yield {"event": "connected", "data": json.dumps({"_pad": "0" * 2200})}
         async for event in adjudicate_stream(request):
             yield {"event": event.type, "data": json.dumps(event.data)}
 

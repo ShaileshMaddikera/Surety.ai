@@ -30,7 +30,12 @@ export async function* streamAdjudication(request: AdviceRequest): AsyncGenerato
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    // sse-starlette terminates frames with \r\n\r\n, not bare \n\n — without
+    // normalizing here, indexOf("\n\n") never matches and every event sits
+    // in the buffer forever, invisible, until the stream closes. curl's
+    // terminal output renders \r\n identically to \n, which is why this
+    // looked fine under manual curl testing but silently broke the browser.
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
 
     let sepIndex: number;
     while ((sepIndex = buffer.indexOf("\n\n")) !== -1) {

@@ -25,7 +25,7 @@ it as settled and produce a compliant proposal."""
 
 class Generator:
     def __init__(self) -> None:
-        self.model = os.environ.get("GENERATOR_MODEL", "gemini-3.5-flash")
+        self.model = os.environ.get("GENERATOR_MODEL", "gemini-3.5-flash-lite")
         self.temperature = float(os.environ.get("GENERATOR_TEMPERATURE", "0.3"))
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self.client = genai.Client(api_key=api_key)
