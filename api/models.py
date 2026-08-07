@@ -121,3 +121,48 @@ class AuditRecord(BaseModel):
     total_output_tokens: int
     estimated_cost_usd: float
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+MessageRole = Literal["user", "assistant"]
+
+
+class Message(BaseModel):
+    role: MessageRole
+    content: str
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class Conversation(BaseModel):
+    id: str
+    jurisdiction: str
+    product_type: str
+    notional: float
+    client: ClientProfile
+    messages: list[Message] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class CreateConversationRequest(BaseModel):
+    jurisdiction: str = "us-sec"
+    product_type: str = "leveraged-etf"
+    notional: float = 22000
+    client_tier: Literal["retail", "professional", "institutional"] = "retail"
+    risk_tolerance_assessed_on: date | None = None
+    investment_horizon_years: float | None = 2
+    liquid_net_worth: float | None = 150000
+    primary_language: str = "en"
+    existing_annuity: bool = False
+
+
+class SendMessageRequest(BaseModel):
+    content: str
+
+
+class UpdateConversationRequest(BaseModel):
+    product_type: str | None = None
+    notional: float | None = None
+    client_tier: Literal["retail", "professional", "institutional"] | None = None
+    risk_tolerance_assessed_on: date | None = None
+    investment_horizon_years: float | None = None
+    liquid_net_worth: float | None = None
+    existing_annuity: bool | None = None

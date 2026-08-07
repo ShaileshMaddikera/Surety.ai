@@ -1,4 +1,11 @@
-import type { AdviceRequest, Clause, LedgerSummary } from "./types";
+import type {
+  AdviceRequest,
+  Clause,
+  Conversation,
+  CreateConversationRequest,
+  LedgerSummary,
+  ReviewRequestResponse,
+} from "./types";
 
 // The Vite dev-server proxy buffers long-lived streaming responses (SSE
 // rounds can each take 15-45s against a real model), so requests go straight
@@ -63,4 +70,70 @@ export async function getLedgerSummary(): Promise<LedgerSummary> {
 
 export async function reloadPolicy(): Promise<void> {
   await fetch(`${API_BASE}/policy/reload`, { method: "POST" });
+}
+
+export async function createConversation(body: CreateConversationRequest): Promise<Conversation> {
+  const resp = await fetch(`${API_BASE}/conversations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw new Error(`Create conversation failed: ${resp.status}`);
+  return resp.json();
+}
+
+export async function getConversation(conversationId: string): Promise<Conversation> {
+  const resp = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`);
+  if (!resp.ok) throw new Error(`Load conversation failed: ${resp.status}`);
+  return resp.json();
+}
+
+export async function sendChatMessage(conversationId: string, content: string): Promise<Conversation> {
+  const controller = new AbortController();
+  const timeoutMs = 210000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error((err as { detail?: string }).detail ?? `Chat failed: ${resp.status}`);
+    }
+    return resp.json();
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new Error("Advisor timed out after ~3 minutes — try again or use a shorter question.");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function patchConversation(
+  conversationId: string,
+  patch: Partial<CreateConversationRequest>,
+): Promise<Conversation> {
+  const resp = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw new Error(`Update conversation failed: ${resp.status}`);
+  return resp.json();
+}
+
+export async function buildReviewRequest(conversationId: string): Promise<ReviewRequestResponse> {
+  const resp = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}/review-request`, {
+    method: "POST",
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throw new Error((err as { detail?: string }).detail ?? `Review request failed: ${resp.status}`);
+  }
+  return resp.json();
 }

@@ -5,10 +5,16 @@ import { ProposalPane } from "./components/ProposalPane";
 import { ClausePanel } from "./components/ClausePanel";
 import { LedgerBar } from "./components/LedgerBar";
 import { RequestForm } from "./components/RequestForm";
+import { ChatScreen } from "./components/ChatScreen";
+import { TranscriptBanner } from "./components/TranscriptBanner";
 import { ProgressBanner, type ProgressState } from "./components/ProgressBanner";
-import type { AdviceRequest, AuditRecord, Clause, GateResult, Round } from "./types";
+import type { AdviceRequest, AuditRecord, Clause, Conversation, GateResult, Round } from "./types";
+
+type AppMode = "chat" | "manual" | "courtroom";
 
 export default function App() {
+  const [mode, setMode] = useState<AppMode>("chat");
+  const [sourceConversation, setSourceConversation] = useState<Conversation | null>(null);
   const [rounds, setRounds] = useState<Round[]>([]);
   const [audit, setAudit] = useState<AuditRecord | null>(null);
   const [gateResult, setGateResult] = useState<GateResult | null>(null);
@@ -19,10 +25,10 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [startedAt, setStartedAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [started, setStarted] = useState(false);
 
-  async function handleSubmit(request: AdviceRequest) {
-    setStarted(true);
+  async function runAdjudication(request: AdviceRequest, conversation: Conversation | null) {
+    setMode("courtroom");
+    setSourceConversation(conversation);
     setSubmitting(true);
     setError(null);
     setRounds([]);
@@ -63,6 +69,14 @@ export default function App() {
     }
   }
 
+  function handleReviewFromChat(request: AdviceRequest, conversation: Conversation) {
+    runAdjudication(request, conversation);
+  }
+
+  function handleManualSubmit(request: AdviceRequest) {
+    runAdjudication(request, null);
+  }
+
   async function handleCiteClause(clauseId: string, quoted: string) {
     setQuotedProvision(quoted);
     try {
@@ -73,8 +87,9 @@ export default function App() {
     }
   }
 
-  function resetToForm() {
-    setStarted(false);
+  function goToChat() {
+    setMode("chat");
+    setSourceConversation(null);
     setRounds([]);
     setAudit(null);
     setGateResult(null);
@@ -83,27 +98,55 @@ export default function App() {
     setError(null);
   }
 
-  const selectedRound = rounds.find((r) => r.n === selectedRoundN) ?? rounds[rounds.length - 1];
+  function goToManual() {
+    setMode("manual");
+    setSourceConversation(null);
+    setRounds([]);
+    setAudit(null);
+    setGateResult(null);
+    setError(null);
+  }
 
-  if (!started) {
+  if (mode === "chat") {
+    return <ChatScreen onReview={handleReviewFromChat} onManualReview={goToManual} />;
+  }
+
+  if (mode === "manual") {
     return (
       <div className="min-h-screen bg-ground">
-        <RequestForm onSubmit={handleSubmit} submitting={submitting} />
+        <div className="px-6 py-4 border-b border-rule flex justify-between items-center">
+          <h1 className="font-display text-xl">Manual compliance review</h1>
+          <button
+            onClick={goToChat}
+            className="font-data text-xs uppercase tracking-widest border border-rule px-3 py-1.5 hover:border-ink"
+          >
+            Back to chat
+          </button>
+        </div>
+        <RequestForm onSubmit={handleManualSubmit} submitting={submitting} />
       </div>
     );
   }
 
+  const selectedRound = rounds.find((r) => r.n === selectedRoundN) ?? rounds[rounds.length - 1];
+
   return (
     <div className="min-h-screen bg-ground flex flex-col">
       <header className="flex items-center justify-between px-6 py-4 border-b border-rule">
-        <h1 className="font-display text-xl">Adjudicator</h1>
+        <h1 className="font-display text-xl">Compliance review</h1>
         <button
-          onClick={resetToForm}
+          onClick={goToChat}
           className="font-data text-xs uppercase tracking-widest border border-rule px-3 py-1.5 hover:border-ink"
         >
-          + New adjudication
+          Back to chat
         </button>
       </header>
+
+      {sourceConversation && (
+        <div className="px-6 pt-6">
+          <TranscriptBanner conversation={sourceConversation} />
+        </div>
+      )}
 
       {gateResult && (
         <div className="px-6 py-6">
@@ -133,7 +176,7 @@ export default function App() {
             </div>
             <p className="font-body text-sm text-ink/80">{error}</p>
             <p className="font-data text-xs text-annotation mt-3">
-              Check that the API is running on :8080 and GEMINI_API_KEY is set in .env, then try again.
+              Check that the API is running on :8080 and GEMINI_API_KEY is set in .env.
             </p>
           </div>
         </div>
@@ -169,6 +212,9 @@ export default function App() {
                   onCiteClause={handleCiteClause}
                 />
               </div>
+            )}
+            {submitting && rounds.length === 0 && !progress && (
+              <p className="font-data text-sm text-annotation">Opening docket…</p>
             )}
           </main>
 

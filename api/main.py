@@ -7,8 +7,17 @@ from sse_starlette.sse import EventSourceResponse
 
 load_dotenv()
 
+from .advice_agent import AdviceAgent, AdviceAgentError
+from .conversation_mapper import conversation_to_advice_request
+from .conversation_store import (
+    append_message,
+    create_conversation,
+    get_conversation,
+    init_conversations_db,
+    update_conversation,
+)
 from .ledger import all_audit_records, get_ledger_summary, init_db
-from .models import AdviceRequest
+from .models import AdviceRequest, CreateConversationRequest, SendMessageRequest, UpdateConversationRequest
 from .orchestrator import adjudicate_stream
 from .policy_store import get_policy_store
 
@@ -25,6 +34,7 @@ app.add_middleware(
 @app.on_event("startup")
 def _startup() -> None:
     init_db()
+    init_conversations_db()
 
 
 @app.get("/health")
@@ -74,3 +84,61 @@ def ledger_summary() -> dict:
 @app.get("/ledger/records")
 def ledger_records() -> list[dict]:
     return all_audit_records()
+
+
+@app.post("/conversations")
+def start_conversation(body: CreateConversationRequest) -> dict:
+    conv = create_conversation(body)
+    return conv.model_dump(mode="json")
+
+
+@app.get("/conversations/{conversation_id}")
+def read_conversation(conversation_id: str) -> dict:
+    conv = get_conversation(conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"No conversation '{conversation_id}'")
+    return conv.model_dump(mode="json")
+
+
+@app.patch("/conversations/{conversation_id}")
+def patch_conversation(conversation_id: str, body: UpdateConversationRequest) -> dict:
+    conv = update_conversation(conversation_id, body)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"No conversation '{conversation_id}'")
+    return conv.model_dump(mode="json")
+
+
+@app.post("/conversations/{conversation_id}/messages")
+async def send_message(conversation_id: str, body: SendMessageRequest) -> dict:
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Message content is required")
+
+    conv = append_message(conversation_id, "user", content)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"No conversation '{conversation_id}'")
+
+    try:
+        agent = AdviceAgent(get_policy_store())
+        reply_text, _, _ = await agent.reply(conv)
+    except AdviceAgentError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+
+    final = append_message(conversation_id, "assistant", reply_text)
+    if final is None:
+        raise HTTPException(status_code=500, detail="Failed to save assistant reply")
+    return final.model_dump(mode="json")
+
+
+@app.post("/conversations/{conversation_id}/review-request")
+def build_review_request(conversation_id: str) -> dict:
+    conv = get_conversation(conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail=f"No conversation '{conversation_id}'")
+    if not conv.messages:
+        raise HTTPException(status_code=400, detail="Conversation has no messages to review")
+    request = conversation_to_advice_request(conv)
+    return {
+        "conversation": conv.model_dump(mode="json"),
+        "advice_request": request.model_dump(mode="json"),
+    }

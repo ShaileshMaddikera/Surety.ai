@@ -106,3 +106,36 @@ export interface LedgerSummary {
   rounds_trend: number[];
   total_cost_usd: number;
 }
+
+export interface Message {
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+}
+
+export interface Conversation {
+  id: string;
+  jurisdiction: string;
+  product_type: string;
+  notional: number;
+  client: ClientProfile;
+  messages: Message[];
+  created_at: string;
+}
+
+export interface CreateConversationRequest {
+  jurisdiction: string;
+  product_type: string;
+  notional: number;
+  client_tier: ClientProfile["tier"];
+  risk_tolerance_assessed_on: string | null;
+  investment_horizon_years: number | null;
+  liquid_net_worth: number | null;
+  primary_language: string;
+  existing_annuity: boolean;
+}
+
+export interface ReviewRequestResponse {
+  conversation: Conversation;
+  advice_request: AdviceRequest;
+}

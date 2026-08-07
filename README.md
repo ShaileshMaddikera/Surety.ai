@@ -8,6 +8,8 @@ recommendation.
 
 Full design rationale in [`ADJUDICATOR_SPEC.md`](../ADJUDICATOR_SPEC.md).
 
+**Hackathon demo flow** (advice chat → compliance review): see [`DEMO_FLOW.md`](DEMO_FLOW.md).
+
 ## Stack
 
 - **API**: FastAPI + SSE (`api/`)
