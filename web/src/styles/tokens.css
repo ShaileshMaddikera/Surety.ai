@@ -1,0 +1,81 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Cool document stock, not warm paper — this is a filing, not a letter */
+  --ground: #e8ebef;
+  --record: #ffffff;
+  --ink: #131820;
+  --annotation: #5a6472;
+  --rule: #c6cbd3;
+
+  /* Verdict colors, drawn from ledger and legal-binding ink — not traffic lights */
+  --oxblood: #7a2233;
+  --brass: #8a6a21;
+  --verdigris: #2c5a4c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: "Public Sans", system-ui, sans-serif;
+}
+
+.font-display {
+  font-family: "Spectral", Georgia, serif;
+}
+
+.font-data {
+  font-family: "IBM Plex Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes stamp-in {
+  0% {
+    transform: scale(1.15);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(0.97);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes rule-draw {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+.animate-stamp {
+  animation: stamp-in 180ms ease-out;
+}
+
+.animate-rule {
+  animation: rule-draw 220ms ease-out 60ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-stamp,
+  .animate-rule {
+    animation: none !important;
+  }
+}

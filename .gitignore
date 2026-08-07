@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+adjudicator_ledger.db
+node_modules/
+dist/
+*.tsbuildinfo
+web/vite.config.js
+web/vite.config.d.ts
+eval/results.json
+.DS_Store
