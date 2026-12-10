@@ -38,10 +38,12 @@ python -m scripts.load_policy
 curl -X POST http://127.0.0.1:8080/policy/reload
 ```
 
-There is no lint/typecheck/test command wired into CI. For the frontend,
-`npx tsc -b` (from `web/`) is the check to run after any TS change. For the
-backend there's no test suite — `eval/run_eval.py` doubles as the closest
-thing to an integration test, but it costs real model calls.
+CI (`.github/workflows/ci.yml`) runs `python -m pytest -q` for the backend
+and `npx tsc -b` (from `web/`) for the frontend on every pull request. The
+pytest suite in `tests/` makes no model or network calls: it covers the gate,
+the policy parser and supersession, and the Checker's server-side finding
+validation. Run it after any change to `api/`. `eval/run_eval.py` is still
+the end-to-end check, but it costs real model calls.
 
 ## Required config
 
