@@ -22,7 +22,7 @@ jobs:
       - run: python -m pytest -q
 
   web:
-    name: Web typecheck
+    name: Web typecheck and tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,3 +36,4 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npx tsc -b
+      - run: npm test

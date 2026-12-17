@@ -137,7 +137,50 @@ def get_ledger_summary() -> dict:
     }
 
 
-def all_audit_records() -> list[dict]:
+MAX_PAGE_SIZE = 500
+
+
+def all_audit_records(limit: int | None = None, offset: int = 0, newest_first: bool = False) -> list[dict]:
+    """Audit records in creation order. With no limit, returns all of them
+    (the original behaviour); pass limit/offset to page through a long ledger
+    instead of loading every record into memory."""
+    order = "DESC" if newest_first else "ASC"
+    sql = f"SELECT record_json FROM audit_records ORDER BY created_at {order}, request_id {order}"
+    params: tuple = ()
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params = (max(0, min(limit, MAX_PAGE_SIZE)), max(0, offset))
+    elif offset:
+        sql += " LIMIT -1 OFFSET ?"
+        params = (max(0, offset),)
     with _conn() as conn:
-        rows = conn.execute("SELECT record_json FROM audit_records ORDER BY created_at ASC").fetchall()
+        rows = conn.execute(sql, params).fetchall()
     return [json.loads(r["record_json"]) for r in rows]
+
+
+def get_audit_record(request_id: str) -> dict | None:
+    """One audit record by request id, or None. This is the "why did the
+    system say that?" lookup an auditor starts from."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT record_json FROM audit_records WHERE request_id = ?", (request_id,)
+        ).fetchone()
+    return json.loads(row["record_json"]) if row else None
+
+
+def get_gate_block(request_id: str) -> dict | None:
+    """The gate result for a request that never reached a model, or None."""
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT jurisdiction, product_type, gate_result_json, created_at FROM gate_blocks WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "request_id": request_id,
+        "jurisdiction": row["jurisdiction"],
+        "product_type": row["product_type"],
+        "gate_result": json.loads(row["gate_result_json"]),
+        "created_at": row["created_at"],
+    }

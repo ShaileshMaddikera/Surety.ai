@@ -1,13 +1,13 @@
 import json
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
 
 load_dotenv()
 
-from .ledger import all_audit_records, get_ledger_summary, init_db
+from .ledger import MAX_PAGE_SIZE, all_audit_records, get_audit_record, get_gate_block, get_ledger_summary, init_db
 from .models import AdviceRequest
 from .orchestrator import adjudicate_stream
 from .policy_store import get_policy_store
@@ -72,5 +72,23 @@ def ledger_summary() -> dict:
 
 
 @app.get("/ledger/records")
-def ledger_records() -> list[dict]:
-    return all_audit_records()
+def ledger_records(
+    limit: int | None = Query(None, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(0, ge=0),
+    newest_first: bool = False,
+) -> list[dict]:
+    """All audit records by default; pass limit/offset to page."""
+    return all_audit_records(limit=limit, offset=offset, newest_first=newest_first)
+
+
+@app.get("/ledger/records/{request_id}")
+def ledger_record(request_id: str) -> dict:
+    """Look up one request: its full audit record if a model adjudicated it,
+    or its gate result if the deterministic gate blocked it first."""
+    record = get_audit_record(request_id)
+    if record is not None:
+        return {"kind": "audit_record", "record": record}
+    block = get_gate_block(request_id)
+    if block is not None:
+        return {"kind": "gate_block", "record": block}
+    raise HTTPException(status_code=404, detail=f"No ledger entry for request '{request_id}'")
