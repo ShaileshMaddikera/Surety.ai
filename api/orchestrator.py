@@ -3,6 +3,7 @@ exhaustion. Never loop to agreement (design rule #3) — the cap is enforced
 here in code, not left to a prompt to self-regulate.
 """
 
+import asyncio
 import os
 import time
 from collections.abc import AsyncIterator
@@ -42,8 +43,13 @@ async def adjudicate_stream(request: AdviceRequest) -> AsyncIterator[Orchestrato
 
     yield OrchestratorEvent("round_started", {"n": 0, "phase": "retrieving"})
     search_query = f"{request.query} {request.product_type}"
-    clauses = await policy_store.search(search_query, request.jurisdiction)
-    precedent = await precedent_store.search(request)
+    # The two lookups don't depend on each other, so run them side by side.
+    # Each store catches its own EverOS errors and falls back locally, so one
+    # failing can't cancel the other; when EverOS hangs this halves the wait.
+    clauses, precedent = await asyncio.gather(
+        policy_store.search(search_query, request.jurisdiction),
+        precedent_store.search(request),
+    )
 
     prior_findings = None
     rounds: list[Round] = []
