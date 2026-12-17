@@ -82,25 +82,7 @@ class Checker:
 
         output = response.parsed if isinstance(response.parsed, _CheckerOutput) else _CheckerOutput.model_validate_json(response.text)
 
-        valid: list[Finding] = []
-        dropped: list[dict] = []
-        for rf in output.findings:
-            clause = policy_store.resolve(rf.clause_id)
-            if clause is None:
-                dropped.append({**rf.model_dump(), "drop_reason": "clause_id does not resolve against the current corpus"})
-                continue
-            if not _quote_overlaps(rf.quoted_provision, clause.text):
-                dropped.append({**rf.model_dump(), "drop_reason": f"quoted_provision not found in {clause.id} text"})
-                continue
-            valid.append(
-                Finding(
-                    clause_id=clause.id,
-                    severity=clause.severity,
-                    quoted_provision=rf.quoted_provision,
-                    rationale=rf.rationale,
-                    remedy=rf.remedy,
-                )
-            )
+        valid, dropped = _validate_findings(output.findings, policy_store)
 
         verdict = _derive_verdict(valid)
         adjudication = Adjudication(
@@ -136,6 +118,69 @@ class Checker:
         )
 
 
+def _validate_findings(
+    raw_findings: list[_RawFinding], policy_store: PolicyStore
+) -> tuple[list[Finding], list[dict]]:
+    """Keep only findings whose clause_id resolves against the current corpus
+    and whose quoted_provision really comes from that clause. Everything else
+    is returned in `dropped` with a reason, never shown as a real finding.
+
+    Severity always comes from the corpus, never from the model.
+    """
+    valid: list[Finding] = []
+    dropped: list[dict] = []
+    for rf in raw_findings:
+        clause = policy_store.resolve(rf.clause_id)
+        if clause is None:
+            dropped.append({**rf.model_dump(), "drop_reason": "clause_id does not resolve against the current corpus"})
+            continue
+        if not _quote_overlaps(rf.quoted_provision, clause.text):
+            dropped.append({**rf.model_dump(), "drop_reason": f"quoted_provision not found in {clause.id} text"})
+            continue
+        valid.append(
+            Finding(
+                clause_id=clause.id,
+                severity=clause.severity,
+                quoted_provision=rf.quoted_provision,
+                rationale=rf.rationale,
+                remedy=rf.remedy,
+            )
+        )
+    return valid, dropped
+
+
+# Words that carry no meaning on their own. A "quote" made mostly of these
+# proves nothing about the clause, so the fuzzy fallback scores content words
+# separately and needs enough of them.
+_STOPWORDS = frozenset(
+    "a an and are as at be been by for from has have if in is it its may must "
+    "of on or such that the their this to was were which with within".split()
+)
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:['\-][a-z0-9]+)*")
+_NUMBER_RE = re.compile(r"\d")
+_MIN_FUZZY_WORDS = 4
+_MIN_CONTENT_WORDS = 3
+_FUZZY_RATIO = 0.8
+
+
+def _tokens(text: str) -> list[str]:
+    return _TOKEN_RE.findall(text.lower())
+
+
+def _lcs_len(a: list[str], b: list[str]) -> int:
+    """Length of the longest common subsequence: how many of `a`'s words
+    appear in `b` in the same order."""
+    if not a or not b:
+        return 0
+    prev = [0] * (len(b) + 1)
+    for x in a:
+        cur = [0] * (len(b) + 1)
+        for j, y in enumerate(b, 1):
+            cur[j] = prev[j - 1] + 1 if x == y else max(prev[j], cur[j - 1])
+        prev = cur
+    return prev[-1]
+
+
 def _quote_overlaps(quoted: str, clause_text: str) -> bool:
     quoted_norm = re.sub(r"\s+", " ", quoted).strip().lower()
     clause_norm = re.sub(r"\s+", " ", clause_text).strip().lower()
@@ -143,13 +188,29 @@ def _quote_overlaps(quoted: str, clause_text: str) -> bool:
         return False
     if quoted_norm in clause_norm:
         return True
-    # Tolerate minor transcription drift: require most of the quoted sentence's
-    # words to actually appear in the clause, in order, as a fuzzy fallback.
-    words = quoted_norm.split()
-    if len(words) < 4:
+
+    # Fuzzy fallback for minor transcription drift (punctuation, a dropped or
+    # added word). It compares whole words, in order, so a quote can't pass by
+    # reusing common words or by shuffling the clause's words around.
+    q_tokens = _tokens(quoted_norm)
+    c_tokens = _tokens(clause_norm)
+    if len(q_tokens) < _MIN_FUZZY_WORDS:
         return False
-    hits = sum(1 for w in words if w in clause_norm)
-    return hits / len(words) >= 0.8
+
+    # Numbers are material (12 months vs 24 months, 15% vs 25%): every number
+    # in the quote must appear in the clause exactly.
+    clause_vocab = set(c_tokens)
+    if any(_NUMBER_RE.search(t) and t not in clause_vocab for t in q_tokens):
+        return False
+
+    if _lcs_len(q_tokens, c_tokens) / len(q_tokens) < _FUZZY_RATIO:
+        return False
+
+    q_content = [t for t in q_tokens if t not in _STOPWORDS]
+    c_content = [t for t in c_tokens if t not in _STOPWORDS]
+    if len(q_content) < _MIN_CONTENT_WORDS:
+        return False
+    return _lcs_len(q_content, c_content) / len(q_content) >= _FUZZY_RATIO
 
 
 def _derive_verdict(findings: list[Finding]) -> str:
