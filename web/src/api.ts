@@ -1,3 +1,4 @@
+import { parseSSE, type SSEEvent } from "./sse";
 import type { AdviceRequest, Clause, LedgerSummary } from "./types";
 
 // The Vite dev-server proxy buffers long-lived streaming responses (SSE
@@ -6,13 +7,10 @@ import type { AdviceRequest, Clause, LedgerSummary } from "./types";
 // allows localhost:5173.
 const API_BASE = "http://127.0.0.1:8080";
 
-export interface SSEEvent {
-  event: string;
-  data: unknown;
-}
+export type { SSEEvent };
 
-/** Minimal SSE parser over a POST body — EventSource only supports GET, and
- * this app streams a docket in response to a submitted request. */
+/** POST the request and stream the adjudication back as SSE events. EventSource
+ * only supports GET, so the body is read and parsed by hand (see sse.ts). */
 export async function* streamAdjudication(request: AdviceRequest): AsyncGenerator<SSEEvent> {
   const resp = await fetch(`${API_BASE}/adjudicate`, {
     method: "POST",
@@ -31,23 +29,13 @@ export async function* streamAdjudication(request: AdviceRequest): AsyncGenerato
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-
-    let sepIndex: number;
-    while ((sepIndex = buffer.indexOf("\n\n")) !== -1) {
-      const rawEvent = buffer.slice(0, sepIndex);
-      buffer = buffer.slice(sepIndex + 2);
-      const lines = rawEvent.split("\n");
-      let eventType = "message";
-      let dataStr = "";
-      for (const line of lines) {
-        if (line.startsWith("event:")) eventType = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-      }
-      if (dataStr) {
-        yield { event: eventType, data: JSON.parse(dataStr) };
-      }
-    }
+    const { events, rest } = parseSSE(buffer);
+    buffer = rest;
+    yield* events;
   }
+  // A final event with no trailing blank line still counts.
+  buffer += decoder.decode();
+  if (buffer.trim()) yield* parseSSE(buffer + "\n\n").events;
 }
 
 export async function getClause(clauseId: string): Promise<Clause> {

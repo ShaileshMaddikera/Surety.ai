@@ -39,7 +39,9 @@ curl -X POST http://127.0.0.1:8080/policy/reload
 ```
 
 CI (`.github/workflows/ci.yml`) runs `python -m pytest -q` for the backend
-and `npx tsc -b` (from `web/`) for the frontend on every pull request. The
+and `npx tsc -b` plus `npm test` (from `web/`) for the frontend on every
+pull request. `web/tests/` covers the SSE parser in `web/src/sse.ts`; note
+that sse-starlette ends lines with `\r\n`, so the parser normalises line endings. The
 pytest suite in `tests/` makes no model or network calls: it covers the gate,
 the policy parser and supersession, and the Checker's server-side finding
 validation. Run it after any change to `api/`. `eval/run_eval.py` is still
